@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'ci.vhsipim4.fiche'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'ci.vhsipim4.fiche'
+        minSdk 24
+        targetSdk 34
+        // Numéro de version automatique (numéro de construction GitHub) pour que chaque APK remplace le précédent.
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
+        versionName '1.0.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '1')
+    }
+
+    signingConfigs {
+        // Clé fixe du projet : permet d'installer les mises à jour par-dessus l'ancienne version.
+        fixe {
+            storeFile file('vhsipim4.keystore')
+            storePassword 'vhsipim4'
+            keyAlias 'vhsipim4'
+            keyPassword 'vhsipim4'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.fixe
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.fixe
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.11.0'
+    implementation 'androidx.core:core:1.13.1'
+}
