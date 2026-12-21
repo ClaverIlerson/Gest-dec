@@ -352,6 +352,14 @@ async function sync() {
   }
 }
 function queue(id, x) { const p = readPend(); p[id] = x; writePend(p); }
+/* Première synchronisation : les fiches déjà gardées dans ce téléphone sont envoyées, pas effacées. */
+try {
+  if (!localStorage.getItem(KEY + '-migre')) {
+    const o = readStore(), p = readPend();
+    for (const [id, x] of Object.entries(o)) if (!(id in p)) p[id] = x;
+    writePend(p); localStorage.setItem(KEY + '-migre', '1');
+  }
+} catch (e) {}
 function record() {
   const { r } = calc();
   return { values: Object.fromEntries(fields.map(f => [f.id, f.value])), date: v('date'), theme: v('theme'),
