@@ -1,0 +1,9 @@
+# Netlify : publie la version web (dossier docs), sans construction.
+[build]
+  publish = "docs"
+  command = ""
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
