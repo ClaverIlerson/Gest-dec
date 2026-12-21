@@ -1,5 +1,5 @@
 // Garde l'application disponible sans internet.
-const CACHE = 'fiche-culte-v1';
+const CACHE = 'fiche-culte-v2';
 const FILES = ['./', './index.html', './manifest.webmanifest',
   './lib/jspdf.umd.min.js', './lib/jspdf.plugin.autotable.min.js', './lib/xlsx.full.min.js',
   './fonts/figtree-latin-400-normal.woff2', './fonts/figtree-latin-600-normal.woff2', './fonts/figtree-latin-800-normal.woff2',

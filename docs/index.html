@@ -57,6 +57,23 @@ body[data-view=bilans] #f,body[data-view=bilans] #historique,body[data-view=bila
 body:not([data-view=bilans]) #bilans,body:not([data-view=bilans]) .intro-b{display:none}
 body[data-view=bilans] main{padding-bottom:40px}
 </style>
+<style>
+#pin{position:fixed;inset:0;z-index:50;background:rgba(15,23,22,.72);display:none;align-items:center;justify-content:center;padding:20px}
+#pin.on{display:flex}
+#pin form{background:var(--card);border-radius:18px;padding:22px;max-width:360px;width:100%;border-top:6px solid var(--gold)}
+#pin h2{font-size:20px;color:var(--teal);margin:0 0 6px;display:block}
+#pin p{margin:0 0 14px;color:var(--mute);font-size:14px}
+#pin input{font-size:24px;text-align:center;letter-spacing:.3em}
+#pin button{margin-top:12px;width:100%;min-height:50px;border:0;border-radius:12px;background:var(--teal);color:#fff;font:800 16px Figtree,sans-serif}
+#pinmsg{color:var(--red);font-weight:700;min-height:1.2em;margin:10px 0 0!important}
+</style>
+<div id="pin" role="dialog" aria-modal="true" aria-labelledby="pinT"><form id="pinf" autocomplete="off">
+  <h2 id="pinT">Code PIN de l’église</h2>
+  <p>Le même code que l’application de gestion des membres. Il permet de partager les fiches entre tous les téléphones.</p>
+  <label for="pinIn">Code PIN</label><input id="pinIn" type="password" inputmode="numeric" autocomplete="off">
+  <button type="submit">Valider</button>
+  <p id="pinmsg"></p>
+</form></div>
 <nav class="tabs"><div><a href="#saisie">Fiche du dimanche</a><a href="#bilans">Bilans</a></div></nav>
 
 <style>
@@ -174,9 +191,10 @@ body[data-view=bilans] main{padding-bottom:40px}
     <div id="bout"><p class="empty">Les bilans s’affichent dès que les fiches sont chargées.</p></div>
     <button type="button" id="xls">Exporter toutes les fiches en Excel</button>
     <h3>Sauvegarde</h3>
-    <p class="note">Les fiches sont gardées seulement dans ce téléphone. Fais une sauvegarde de temps en temps et garde le fichier (Drive, WhatsApp…) : elle permet de tout récupérer sur un autre téléphone.</p>
+    <p class="note">Les fiches sont partagées entre tous les téléphones qui ont le code PIN, et une copie reste dans chaque téléphone pour marcher sans internet. La sauvegarde en fichier reste utile comme archive.</p>
     <div class="g2" style="margin-top:8px"><button type="button" id="bk" class="bk">Sauvegarder</button><button type="button" id="rs" class="bk">Restaurer</button></div>
     <input type="file" id="rsf" accept="application/json,.json" hidden>
+    <button type="button" id="chpin" class="bk" style="margin-top:8px;width:100%">Changer de code PIN</button>
   </section>
 </main>
 
@@ -285,18 +303,63 @@ const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 
 const say = t => { $('msg').textContent = t; clearTimeout(say.t); say.t = setTimeout(() => $('msg').textContent = '', 5000); };
 
-/* ---------- Enregistrement dans le téléphone ---------- */
-const STORE = KEY + '-fiches';
-let db = true, timer = null;
+/* ---------- Enregistrement : téléphone + base partagée (Supabase) ---------- */
+const SB_URL = 'https://bjmwwhkpqimflghdxkio.supabase.co';
+const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJqbXd3aGtwcWltZmxnaGR4a2lvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc4NDQ3NjUsImV4cCI6MjExMzQyMDc2NX0.PsmdpXTjkqy9JEBgRKQ0HsdwaBz0dZTnXSGDPLo5zcg';
+const STORE = KEY + '-fiches', PEND = KEY + '-attente', PINK = 'vh-sipim4-pin';
+let db = true, timer = null, syncing = false, again = false, lastSync = null, syncErr = '';
 function readStore() { try { return JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch (e) { return {}; } }
 function writeStore(o) { localStorage.setItem(STORE, JSON.stringify(o)); }
+function readPend() { try { return JSON.parse(localStorage.getItem(PEND) || '{}') || {}; } catch (e) { return {}; } }
+function writePend(o) { localStorage.setItem(PEND, JSON.stringify(o)); }
+const getPin = () => { try { return localStorage.getItem(PINK) || ''; } catch (e) { return ''; } };
+async function rpc(fn, body) {
+  const r = await fetch(`${SB_URL}/rest/v1/rpc/${fn}`, { method: 'POST',
+    headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const t = await r.text(); let j = null; try { j = t ? JSON.parse(t) : null; } catch (e) {}
+  if (!r.ok) { const m = (j && (j.message || j.hint)) || ('HTTP ' + r.status); const err = new Error(m); err.code = m; throw err; }
+  return j;
+}
+function showState() {
+  const n = Object.keys(readPend()).length;
+  let t = fiches.length ? 'Touche « Ouvrir » pour revoir une fiche.' : 'Aucune fiche enregistrée pour l’instant.';
+  if (syncErr) t = syncErr + (n ? ` · ${n} fiche${n > 1 ? 's' : ''} en attente d’envoi` : '');
+  else if (lastSync) t += ` · Synchronisé à ${lastSync.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+  $('state').textContent = t;
+}
 function refresh() {
   const o = readStore();
   fiches = Object.entries(o).map(([id, x]) => ({ id, data: () => x }))
     .sort((p, q) => String(q.data().date || '').localeCompare(String(p.data().date || '')));
-  $('state').textContent = fiches.length ? 'Touche « Ouvrir » pour revoir une fiche.' : 'Aucune fiche enregistrée pour l’instant.';
-  renderList(); renderBilans();
+  showState(); renderList(); renderBilans();
 }
+async function sync() {
+  if (!getPin()) { askPin(); return; }
+  if (syncing) { again = true; return; }
+  syncing = true;
+  try {
+    const pend = readPend();
+    for (const [id, x] of Object.entries(pend)) {
+      if (x === null) await rpc('app_delete_fiche', { p_pin: getPin(), p_id: id });
+      else await rpc('app_save_fiche', { p_pin: getPin(), p_id: id, p_data: x });
+      const cur = readPend(); if (JSON.stringify(cur[id]) === JSON.stringify(x)) { delete cur[id]; writePend(cur); }
+    }
+    const list = await rpc('app_fiches', { p_pin: getPin() }) || [];
+    const o = {}; for (const f of list) if (f && f.id && f.data) o[f.id] = f.data;
+    const still = readPend();
+    for (const [id, x] of Object.entries(still)) { if (x === null) delete o[id]; else o[id] = x; }
+    writeStore(o); lastSync = new Date(); syncErr = '';
+  } catch (e) {
+    const c = String(e.code || e.message || '');
+    if (c.includes('PIN_INVALIDE')) { try { localStorage.removeItem(PINK); } catch (x) {} syncErr = 'Code PIN incorrect.'; askPin('Code PIN incorrect, réessaie.'); }
+    else if (c.includes('TROP_ESSAIS')) syncErr = 'Trop d’essais de code : patiente 15 minutes.';
+    else syncErr = 'Hors connexion : les fiches seront envoyées dès que possible';
+  } finally {
+    syncing = false; refresh();
+    if (again) { again = false; sync(); }
+  }
+}
+function queue(id, x) { const p = readPend(); p[id] = x; writePend(p); }
 function record() {
   const { r } = calc();
   return { values: Object.fromEntries(fields.map(f => [f.id, f.value])), date: v('date'), theme: v('theme'),
@@ -306,12 +369,13 @@ async function pushNow(quiet) {
   clearTimeout(timer);
   if (!hasContent()) return true;
   try {
-    const o = readStore(); o[curId] = record(); writeStore(o); refresh();
-    if (!quiet) say('Fiche enregistrée ✔ dans ce téléphone.');
+    const rec = record(); const o = readStore(); o[curId] = rec; writeStore(o); queue(curId, rec); refresh();
+    await sync();
+    if (!quiet) say(syncErr ? 'Fiche gardée dans le téléphone : elle sera envoyée dès que possible.' : 'Fiche enregistrée et partagée ✔');
     return true;
   } catch (e) { say('Enregistrement impossible : la mémoire est peut-être pleine.'); return false; }
 }
-function schedule() { clearTimeout(timer); timer = setTimeout(() => pushNow(true), 1500); }
+function schedule() { clearTimeout(timer); timer = setTimeout(() => pushNow(true), 4000); }
 
 const frStamp = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString('fr-FR', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }); };
 let fiches = [];
@@ -339,7 +403,7 @@ let delArmed = null;
 async function delFiche(id, btn) {
   if (delArmed !== id) { delArmed = id; btn.textContent = 'Confirmer ?'; setTimeout(() => { if (delArmed === id) { delArmed = null; btn.textContent = 'Supprimer'; } }, 4000); return; }
   delArmed = null;
-  const o = readStore(); delete o[id]; writeStore(o);
+  const o = readStore(); delete o[id]; writeStore(o); queue(id, null); sync();
   if (id === curId) { clearForm(); }
   refresh(); say('Fiche supprimée.');
 }
@@ -622,6 +686,26 @@ $('xls').addEventListener('click', async () => {
   } finally { xlsBusy = false; $('xls').textContent = lab; }
 });
 
+/* ---------- Code PIN ---------- */
+function askPin(msg) { $('pin').classList.add('on'); $('pinmsg').textContent = msg || ''; setTimeout(() => $('pinIn').focus(), 50); }
+$('pinf').addEventListener('submit', async e => {
+  e.preventDefault();
+  const v = $('pinIn').value.trim(); if (!v) return;
+  $('pinmsg').textContent = 'Vérification…';
+  try {
+    await rpc('app_check', { p_pin: v });
+    localStorage.setItem(PINK, v); $('pinIn').value = ''; $('pin').classList.remove('on'); syncErr = '';
+    sync();
+  } catch (err) {
+    const c = String(err.code || err.message || '');
+    $('pinmsg').textContent = c.includes('PIN_INVALIDE') ? 'Code incorrect.' : c.includes('TROP_ESSAIS') ? 'Trop d’essais : patiente 15 minutes.' : 'Pas de connexion internet. Réessaie plus tard.';
+  }
+});
+$('chpin').addEventListener('click', () => { try { localStorage.removeItem(PINK); } catch (e) {} askPin(); });
+setInterval(() => { if (!document.hidden) sync(); }, 60000);
+window.addEventListener('online', () => sync());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+
 /* ---------- Sauvegarde / restauration ---------- */
 $('bk').addEventListener('click', () => {
   const o = readStore(); const n = Object.keys(o).length;
@@ -638,8 +722,8 @@ $('rsf').addEventListener('change', async () => {
     const add = data && data.fiches && typeof data.fiches === 'object' ? data.fiches : null;
     if (!add) throw 0;
     const o = readStore(); let n = 0;
-    for (const [id, x] of Object.entries(add)) if (x && typeof x === 'object' && x.values) { o[id] = x; n++; }
-    writeStore(o); refresh(); say(`${n} fiche${n > 1 ? 's' : ''} restaurée${n > 1 ? 's' : ''} ✔`);
+    for (const [id, x] of Object.entries(add)) if (x && typeof x === 'object' && x.values) { o[id] = x; queue(id, x); n++; }
+    writeStore(o); refresh(); sync(); say(`${n} fiche${n > 1 ? 's' : ''} restaurée${n > 1 ? 's' : ''} ✔`);
   } catch (e) { say('Ce fichier n’est pas une sauvegarde valide.'); }
 });
 
@@ -649,6 +733,7 @@ window.addEventListener('hashchange', route);
 route();
 refresh();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+sync();
 if (hasContent()) schedule();
 }
 </script>
